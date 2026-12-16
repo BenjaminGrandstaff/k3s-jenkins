@@ -97,12 +97,34 @@ Docs = "cargo doc --no-deps"  # new names run after the template's stages
 | `timeout_minutes` | `60` | Stop a build that runs longer |
 | `poll_minutes` | `5` | How often to check for commits (up to 59); `0` turns it off |
 | `keep_builds` | `20` | Builds kept in the history |
+| `podman` | `false` | Let the build run Podman; the `image` must contain it |
 | `jenkinsfile` | none | Run this file from the repo instead of the stages |
 | `credentials` | none | Job files only: ID of a Jenkins credential, for private repos |
 
 To add a kind of build, create `templates/NAME.toml` with a `description`, an `image`,
 and its `[env]` and `[stages]`. After changing a template, run
 `./jenkins-job apply --all` to update the jobs that use it.
+
+### Podman and container images
+
+The `container` template builds an image from a Containerfile, optionally runs a
+command in it, and saves it as `image.tar.gz`:
+
+```sh
+./jenkins-job add my-image -t container -r https://github.com/me/my-app.git \
+  --env IMAGE_NAME=my-app --env 'TEST_COMMAND=my-app --version'
+podman load -i image.tar.gz      # after downloading it from the job page
+```
+
+Any other job can run Podman by setting `podman = true` and an `image` that contains
+it, such as `quay.io/podman/stable:latest`.
+
+These pods are not privileged. They run in a user namespace, so root in the build is an
+unprivileged user on the host, and SELinux confines them with the `container_engine_t`
+type. To use Podman from your own Jenkinsfile, copy the pod settings that
+`./jenkins-job render NAME` prints for a Podman job, including `hostUsers: false`.
+
+Nothing is cached between builds, and images are not pushed to a registry.
 
 With the `jenkinsfile` template the repo's own Jenkinsfile decides the image, stages,
 limits and polling, so those settings have no effect here.
@@ -154,7 +176,9 @@ spec:
 - **Backups:** there are none. Jenkins data is stored on this machine under
   `/var/lib/rancher/k3s/storage`. Job settings in `jobs/` can be reapplied; build
   history cannot.
-- **Container images:** build pods have no Docker daemon, so `docker build` does not work.
+- **Container images:** use Podman; there is no Docker daemon in build pods.
+- **Memory:** a build's `memory` is reserved while it runs. A build waits until that much
+  is free, and one that asks for more than the machine has never starts.
 
 ## Remove
 

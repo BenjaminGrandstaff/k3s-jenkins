@@ -1,0 +1,28 @@
+description = "Container image built with Podman and saved as a downloadable file"
+image = "quay.io/podman/stable:latest"
+podman = true
+cpu = "4"
+memory = "4Gi"
+artifacts = "image.tar.gz"    # load it elsewhere with: podman load -i image.tar.gz
+keep_builds = 5               # saved images are large
+
+[env]
+IMAGE_NAME = "app"
+CONTAINERFILE = "Containerfile"
+CONTEXT = "."
+BUILD_ARGS = ""               # extra options, such as "--build-arg VERSION=1"
+TEST_COMMAND = ""             # runs inside the new image, such as "app --version"
+
+[stages]
+"Build image" = 'podman build -t "localhost/$IMAGE_NAME:latest" -f "$CONTAINERFILE" $BUILD_ARGS "$CONTEXT"'
+"Test image" = '''
+if [ -n "$TEST_COMMAND" ]; then
+  podman run --rm "localhost/$IMAGE_NAME:latest" $TEST_COMMAND
+else
+  echo "TEST_COMMAND is not set; skipping"
+fi
+'''
+"Save image" = '''
+podman save "localhost/$IMAGE_NAME:latest" | gzip > image.tar.gz
+ls -lh image.tar.gz
+'''

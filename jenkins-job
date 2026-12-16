@@ -39,6 +39,7 @@ DEFAULTS = {
     "poll_minutes": 5,     # how often to check the repo for commits; 0 = never
     "keep_builds": 20,
     "artifacts": "",       # files to save, such as "dist/*"; empty = none
+    "podman": False,       # let the build run Podman; the image must contain it
     "jenkinsfile": "",     # run this file from the repo instead of the stages
     "env": {},
     "stages": {},
@@ -85,7 +86,7 @@ def resolve(name):
             raise Error(f"jobs/{name}.toml: '{key}' is required")
     template = load(ROOT / "templates" / f"{valid_name(job['template'])}.toml")
     check(template, DEFAULTS, f"templates/{job['template']}.toml")
-    cfg = {**DEFAULTS, **JOB_ONLY}
+    cfg = {**DEFAULTS, **JOB_ONLY, "name": name}
     for layer in (template, job):
         for key, value in layer.items():
             cfg[key] = {**cfg[key], **value} if isinstance(value, dict) else value
@@ -104,6 +105,12 @@ def groovy(text):
     return f"'''{text}'''" if "\n" in text else f"'{text}'"
 
 
+def selinux_categories(name):
+    digest = hashlib.sha256(name.encode()).digest()
+    low = int.from_bytes(digest[:2]) % 1023
+    return low, low + 1 + int.from_bytes(digest[2:4]) % (1023 - low)
+
+
 def pipeline(cfg):
     env = {
         # The checkout and the build container use different users.
@@ -112,7 +119,7 @@ def pipeline(cfg):
         "GIT_CONFIG_VALUE_0": "*",
         **cfg["env"],
     }
-    pod = {"spec": {"containers": [{
+    container = {
         "name": "build",
         "image": cfg["image"],
         "command": ["sleep"],
@@ -123,7 +130,27 @@ def pipeline(cfg):
             "requests": {"cpu": "500m", "memory": cfg["memory"]},
             "limits": {"cpu": cfg["cpu"], "memory": cfg["memory"]},
         },
-    }]}}
+    }
+    spec = {"containers": [container]}
+    if cfg["podman"]:
+        # Root here is an unprivileged user on the host (hostUsers: false), so
+        # SYS_ADMIN only applies inside the pod. Do not use it without hostUsers.
+        spec["hostUsers"] = False
+        container["securityContext"] = {
+            "runAsUser": 0,
+            "capabilities": {"add": ["SYS_ADMIN"]},
+        }
+        # Without a level, each container gets its own and cannot read the shared
+        # workspace. Deriving it from the job name also keeps jobs apart.
+        low, high = selinux_categories(cfg["name"])
+        spec["securityContext"] = {"seLinuxOptions": {
+            "type": "container_engine_t", "level": f"s0:c{low},c{high}"}}
+        # Use the kernel's overlay driver; the image's default needs /dev/fuse.
+        container["env"] += [{"name": "STORAGE_DRIVER", "value": "overlay"},
+                             {"name": "STORAGE_OPTS", "value": "overlay.mountopt=nodev"}]
+        container["volumeMounts"] = [{"name": "podman-storage", "mountPath": "/var/lib/containers"}]
+        spec["volumes"] = [{"name": "podman-storage", "emptyDir": {}}]
+    pod = {"spec": spec}
     git = f"git url: {groovy(cfg['repo'])}, branch: {groovy(cfg['branch'])}"
     if cfg["credentials"]:
         git += f", credentialsId: {groovy(cfg['credentials'])}"
@@ -263,7 +290,11 @@ def add(args):
         if not sep or key not in allowed or isinstance(allowed[key], dict):
             raise Error(f"--set {item}: expected SETTING=VALUE, with one of: "
                         + ", ".join(k for k, v in allowed.items() if not isinstance(v, dict)))
-        if isinstance(allowed[key], int):
+        if isinstance(allowed[key], bool):
+            if value not in ("true", "false"):
+                raise Error(f"--set {item}: '{key}' must be true or false")
+            value = value == "true"
+        elif isinstance(allowed[key], int):
             if not value.isdigit():
                 raise Error(f"--set {item}: '{key}' must be a whole number")
             value = int(value)
