@@ -1,0 +1,8 @@
+template = "cpp-cmake"
+repo = "https://github.com/fmtlib/fmt.git"
+branch = "main"
+memory = "3Gi"
+artifacts = "build/*.a"
+
+[env]
+CMAKE_ARGS = "-DFMT_DOC=OFF"

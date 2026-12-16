@@ -1,0 +1,4 @@
+template = "jenkinsfile"
+repo = "https://github.com/jenkinsci/pipeline-examples.git"
+branch = "master"
+jenkinsfile = "declarative-examples/simple-examples/environmentInStage.groovy"

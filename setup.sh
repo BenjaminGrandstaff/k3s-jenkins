@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Installs or updates everything: k3s, Jenkins and the jobs. Safe to run again.
 # Extra arguments go to ansible-playbook, for example: ./setup.sh --tags jenkins
+#
+#   ./setup.sh test               test every build template in Jenkins
+#   ./setup.sh test rust node     test only these
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/ansible"
 if [ "$(id -u)" = 0 ]; then
@@ -19,6 +22,12 @@ if [ "$(cat "$venv/installed" 2>/dev/null)" != "$wanted" ]; then
   "$venv/bin/pip" install -q --disable-pip-version-check -r requirements.txt
   "$venv/bin/ansible-galaxy" collection install -r requirements.yml -p "$venv/collections" >/dev/null
   echo "$wanted" > "$venv/installed"
+fi
+
+if [ "${1:-}" = test ]; then
+  shift
+  only=$(IFS=,; echo "$*")
+  exec "$venv/bin/ansible-playbook" test-templates.yml -e "only=$only"
 fi
 
 # Only the k3s part needs sudo, so skip the password prompt when it is left out.

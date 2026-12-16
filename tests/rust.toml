@@ -1,0 +1,4 @@
+template = "rust"
+repo = "https://github.com/dtolnay/itoa.git"
+branch = "master"
+memory = "2Gi"

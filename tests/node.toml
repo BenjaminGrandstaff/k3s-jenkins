@@ -1,0 +1,3 @@
+template = "node"
+repo = "https://github.com/npm/node-semver.git"
+branch = "main"

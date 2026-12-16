@@ -11,6 +11,7 @@ it. Every Jenkins build runs in its own temporary pod.
 | `jenkins-job` | Adds and updates Jenkins jobs from templates |
 | `templates/` | One file per kind of build |
 | `jobs/` | One file per project |
+| `tests/` | One small public project per template, used to test it |
 
 Versions: k3s v1.37.3+k3s1, Jenkins Helm chart 5.15.11. Written for Fedora 45 on x86_64.
 
@@ -104,6 +105,24 @@ Docs = "cargo doc --no-deps"  # new names run after the template's stages
 To add a kind of build, create `templates/NAME.toml` with a `description`, an `image`,
 and its `[env]` and `[stages]`. After changing a template, run
 `./jenkins-job apply --all` to update the jobs that use it.
+
+### Test the templates
+
+```sh
+./setup.sh test               # every template, about 4 minutes
+./setup.sh test rust python   # only these
+```
+
+This runs the `ansible/test-templates.yml` playbook. It builds the project in
+`tests/NAME.toml` with each template in a temporary Jenkins job, reports the results,
+shows the log of anything that failed, and deletes the jobs. Your own jobs are not touched.
+
+Test files use the job file format. Every template needs one, so add
+`tests/NAME.toml` when you add a template. To look at a test build in Jenkins afterwards,
+run `./jenkins-job test NAME --keep`.
+
+The test projects are other people's public repos. If a test fails and the template has
+not changed, check whether the project did.
 
 ### Podman and container images
 

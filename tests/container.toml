@@ -1,0 +1,7 @@
+template = "container"
+repo = "https://github.com/containers/PodmanHello.git"
+branch = "main"
+memory = "2Gi"
+
+[env]
+TEST_COMMAND = "/usr/local/bin/podman_hello_world"

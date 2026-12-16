@@ -5,12 +5,14 @@
   ./jenkins-job add NAME -t TEMPLATE -r URL     write jobs/NAME.toml and add it to Jenkins
   ./jenkins-job apply NAME... | --all           send edited job files to Jenkins
   ./jenkins-job render NAME                     print the pipeline without sending it
+  ./jenkins-job test TEMPLATE... | --all        build each tests/TEMPLATE.toml in a temporary job
 
 Templates and job files share one format; a job file overrides its template.
 See "Jobs from templates" in README.md.
 """
 import argparse
 import base64
+import concurrent.futures
 import hashlib
 import http.cookiejar
 import json
@@ -19,6 +21,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import time
 import tomllib
 import urllib.error
 import urllib.parse
@@ -77,13 +80,13 @@ def valid_name(name):
     return name
 
 
-def resolve(name):
+def resolve(name, folder="jobs"):
     """Merge the defaults, the template and the job file."""
-    job = load(ROOT / "jobs" / f"{valid_name(name)}.toml")
-    check(job, {**DEFAULTS, **JOB_ONLY}, f"jobs/{name}.toml")
+    job = load(ROOT / folder / f"{valid_name(name)}.toml")
+    check(job, {**DEFAULTS, **JOB_ONLY}, f"{folder}/{name}.toml")
     for key in ("template", "repo"):
         if not job.get(key):
-            raise Error(f"jobs/{name}.toml: '{key}' is required")
+            raise Error(f"{folder}/{name}.toml: '{key}' is required")
     template = load(ROOT / "templates" / f"{valid_name(job['template'])}.toml")
     check(template, DEFAULTS, f"templates/{job['template']}.toml")
     cfg = {**DEFAULTS, **JOB_ONLY, "name": name}
@@ -279,6 +282,58 @@ def apply(names, replace, build, changed_only=False):
             print("  build started")
 
 
+def test_all(templates, keep):
+    """Test templates side by side; Jenkins queues what does not fit."""
+    failed = []
+    with concurrent.futures.ThreadPoolExecutor(len(templates)) as pool:
+        tests = {pool.submit(test, template, keep): template for template in templates}
+        for done in concurrent.futures.as_completed(tests):
+            try:
+                print(done.result(), flush=True)
+            except Error as e:
+                failed.append(tests[done])
+                print(f"FAILED {tests[done]}: {e}", flush=True)
+    if failed:
+        raise Error(f"{len(failed)} of {len(templates)} templates failed: {', '.join(sorted(failed))}")
+
+
+def test(template, keep):
+    """Build a template's test project in a temporary job."""
+    cfg = resolve(template, "tests")
+    if cfg["template"] != template:
+        raise Error(f"tests/{template}.toml must use the template '{template}'")
+    name = f"template-test-{template}"
+    cfg |= {"name": name, "poll_minutes": 0}
+    jenkins = Jenkins()
+    path = f"/job/{name}"
+    old = jenkins.call(f"{path}/config.xml", missing_ok=True)
+    if old and MARK not in old:
+        raise Error(f"Jenkins has a job '{name}' that this script did not create")
+    if old:
+        jenkins.call(f"{path}/doDelete", "")
+    start = time.monotonic()
+    result = "TIMED OUT"
+    try:
+        jenkins.call(f"/createItem?name={name}", job_xml(name, cfg, None))
+        jenkins.call(f"{path}/build", "")
+        # Allow extra time for the build to wait for free memory.
+        while time.monotonic() - start < (cfg["timeout_minutes"] + 30) * 60:
+            time.sleep(5)
+            info = jenkins.call(f"{path}/1/api/json?tree=building,result", missing_ok=True)
+            if info and not json.loads(info)["building"] and json.loads(info)["result"]:
+                result = json.loads(info)["result"]
+                break
+        seconds = round(time.monotonic() - start)
+        if result != "SUCCESS":
+            log = jenkins.call(f"{path}/1/consoleText", missing_ok=True) or "(no log)"
+            lines = [line for line in log.splitlines() if not line.startswith("[Pipeline]")]
+            raise Error("\n    ".join([f"{result} after {seconds}s; end of the log:", *lines[-40:]]))
+        return f"passed {template} in {seconds}s" + (f", kept {JENKINS}{path}/" if keep else "")
+    finally:
+        if not keep:
+            jenkins.call(f"{path}/doDelete", "", missing_ok=True)
+
+
 def add(args):
     path = ROOT / "jobs" / f"{valid_name(args.name)}.toml"
     if path.exists():
@@ -340,6 +395,10 @@ def main():
                        help="start a build (default: only for new jobs)")
     p_render = sub.add_parser("render", help="print a job's pipeline")
     p_render.add_argument("name")
+    p_test = sub.add_parser("test", help="build templates' test projects in temporary jobs")
+    p_test.add_argument("templates", nargs="*")
+    p_test.add_argument("--all", action="store_true")
+    p_test.add_argument("--keep", action="store_true", help="do not delete the job afterwards")
     args = parser.parse_args()
 
     if args.command == "templates":
@@ -347,6 +406,10 @@ def main():
             print(f"{path.stem:14} {load(path).get('description', '')}")
     elif args.command == "add":
         add(args)
+    elif args.command == "test":
+        if args.all == bool(args.templates):
+            raise Error("name the templates to test, or use --all")
+        test_all(args.templates or sorted(p.stem for p in (ROOT / "templates").glob("*.toml")), args.keep)
     elif args.command == "apply":
         if args.all == bool(args.names):
             raise Error("name the jobs to apply, or use --all")

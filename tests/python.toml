@@ -1,0 +1,6 @@
+template = "python"
+repo = "https://github.com/pytest-dev/iniconfig.git"
+branch = "main"
+
+[env]
+INSTALL = ". hypothesis"

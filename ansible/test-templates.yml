@@ -1,0 +1,33 @@
+# Checks every build template by building a small public project with it in Jenkins.
+# Run with: ./setup.sh test [TEMPLATE...]
+- name: Test the Jenkins build templates
+  hosts: localhost
+  gather_facts: false
+  vars:
+    only: ""
+    repo_dir: "{{ playbook_dir }}/.."
+    all_templates: "{{ query('ansible.builtin.fileglob', repo_dir ~ '/templates/*.toml') | map('basename') | map('splitext') | map('first') | sort }}"
+    tested: "{{ query('ansible.builtin.fileglob', repo_dir ~ '/tests/*.toml') | map('basename') | map('splitext') | map('first') | sort }}"
+    chosen: "{{ (only | split(',')) if only else all_templates }}"
+  environment:
+    JENKINS_URL: "http://{{ jenkins_hostname }}"
+  tasks:
+    - name: Check that every template has a test
+      ansible.builtin.assert:
+        that: chosen | difference(all_templates) | length == 0 and chosen | difference(tested) | length == 0
+        fail_msg: >-
+          Unknown templates: {{ chosen | difference(all_templates) | join(', ') or 'none' }}.
+          Templates without a file in tests/: {{ chosen | intersect(all_templates) | difference(tested) | join(', ') or 'none' }}.
+        quiet: true
+
+    - name: Build a test project with each template (takes a few minutes)
+      ansible.builtin.command: "{{ repo_dir }}/jenkins-job test {{ chosen | join(' ') }}"
+      register: tests
+      changed_when: false
+      failed_when: false
+
+    - name: Report the results
+      ansible.builtin.assert:
+        that: tests.rc == 0
+        success_msg: "{{ tests.stdout_lines }}"
+        fail_msg: "{{ (tests.stdout_lines | default([])) + (tests.stderr_lines | default([])) }}"
