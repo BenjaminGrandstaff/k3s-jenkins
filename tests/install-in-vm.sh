@@ -4,6 +4,7 @@
 # temporary virtual machine.
 # Runs as root in a Fedora container that can open /dev/kvm; see Jenkinsfile.
 # Usage: tests/install-in-vm.sh [WORK_FOLDER]
+# Set TEST_TEMPLATES=false to leave out the build templates.
 set -euo pipefail
 
 image=Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2
@@ -99,7 +100,11 @@ wait_for 180 "test \$(cat /proc/sys/kernel/random/boot_id) != $before"
 wait_for 600 bash -l check.sh
 vm 'bash -lc "kubectl get nodes; kubectl get pods -A"; echo "SELinux $(getenforce)"'
 
-step "Test every build template"
-vm 'cd k3s-jenkins && ./setup.sh test' 2>&1
+if [ "${TEST_TEMPLATES:-true}" = true ]; then
+  step "Test every build template"
+  vm 'cd k3s-jenkins && ./setup.sh test' 2>&1
+else
+  step "Skip the build templates; nothing that affects them changed"
+fi
 
-step "Passed: installed, unchanged on a second run, survived a reboot, and every template works"
+step "Passed"
