@@ -5,9 +5,9 @@ it. Every Jenkins build runs in its own temporary pod.
 
 | File | Purpose |
 |---|---|
-| `install-k3s.sh` | Installs k3s, the SELinux policy, firewalld rules and your kubeconfig |
-| `install-jenkins.sh` | Creates the admin login and installs or updates Jenkins |
-| `jenkins.yaml` | Jenkins settings, applied through k3s's built-in Helm controller |
+| `setup.sh` | Installs or updates everything, using Ansible |
+| `ansible/group_vars/all.yml` | Settings: versions, hostname, limits, storage |
+| `ansible/roles/` | The steps: `k3s`, `jenkins` and `jobs` |
 | `jenkins-job` | Adds and updates Jenkins jobs from templates |
 | `templates/` | One file per kind of build |
 | `jobs/` | One file per project |
@@ -16,11 +16,25 @@ Versions: k3s v1.37.3+k3s1, Jenkins Helm chart 5.15.11. Written for Fedora 45 on
 
 ## Install
 
+Run this from your normal account. It asks for your sudo password, which only the
+k3s part uses:
+
 ```sh
-sudo ./install-k3s.sh
-export KUBECONFIG=~/.kube/config   # use the path the script prints; add to your shell profile
-./install-jenkins.sh
+./setup.sh
 ```
+
+The first run installs Ansible into `.venv` in this folder, not system-wide. The
+playbook then installs k3s, the SELinux policy and firewalld rules, sets up `kubectl`
+for your account, installs Jenkins, and adds every job in `jobs/`.
+
+It is safe to run again: it changes only what differs from the settings.
+
+```sh
+./setup.sh --tags jenkins,jobs   # skip k3s; no password needed
+./setup.sh --tags k3s
+```
+
+Open a new terminal afterwards so `kubectl` finds the cluster.
 
 Then open http://jenkins.localhost on the same machine and sign in as `admin`:
 
@@ -45,7 +59,7 @@ To change a job, edit its file and apply it:
 ```sh
 ./jenkins-job render my-app          # preview the pipeline
 ./jenkins-job apply my-app --build   # update Jenkins and start a build
-./jenkins-job apply --all            # recreate every job, such as on a new machine
+./jenkins-job apply --all            # update every job
 ```
 
 Options can also be set when adding a job:
@@ -129,10 +143,11 @@ spec:
   Builds cannot read the admin login through Kubernetes, and nothing builds on the
   controller.
 - At most 4 build pods run at once. Change this and other settings in
-  `jenkins.yaml`, then run `./install-jenkins.sh` again.
+  `ansible/group_vars/all.yml`, then run `./setup.sh` again.
 
 ## Limits
 
+- **Machines:** the playbook sets up the machine it runs on, as a single node.
 - **Network:** k3s's Traefik proxy listens on ports 80 and 443 on every interface.
   Jenkins uses plain HTTP, so add a real hostname and HTTPS before using it from
   other machines.

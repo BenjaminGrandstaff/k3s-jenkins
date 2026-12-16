@@ -1,0 +1,12 @@
+# Jobs are defined in jobs/ and templates/ at the top of this repo.
+- name: Add or update the Jenkins jobs
+  ansible.builtin.command: "{{ playbook_dir }}/../jenkins-job apply --all --changed-only"
+  environment:
+    KUBECONFIG: "{{ k3s_kubeconfig | default(lookup('env', 'KUBECONFIG') or ansible_facts.user_dir ~ '/.kube/config') }}"
+    JENKINS_URL: "http://{{ jenkins_hostname }}"
+    PATH: "/usr/local/bin:{{ ansible_facts.env.PATH }}"
+  register: jobs_apply
+  until: jobs_apply.rc == 0
+  retries: 5
+  delay: 6
+  changed_when: "'created ' in jobs_apply.stdout or 'updated ' in jobs_apply.stdout"

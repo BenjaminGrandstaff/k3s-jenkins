@@ -11,6 +11,7 @@ See "Jobs from templates" in README.md.
 """
 import argparse
 import base64
+import hashlib
 import http.cookiejar
 import json
 import os
@@ -151,8 +152,12 @@ def pipeline(cfg):
 """
 
 
+def fingerprint(cfg):
+    return hashlib.sha256((json.dumps(cfg) + definition(cfg)).encode()).hexdigest()[:12]
+
+
 def description(name, cfg):
-    text = f"{MARK}: jobs/{name}.toml, template {cfg['template']}."
+    text = f"{MARK}: jobs/{name}.toml, template {cfg['template']}, settings {fingerprint(cfg)}."
     return f"<description>{escape(text)}</description>"
 
 
@@ -223,7 +228,7 @@ class Jenkins:
             raise Error(f"cannot reach Jenkins at {JENKINS}: {e.reason}") from None
 
 
-def apply(names, replace, build):
+def apply(names, replace, build, changed_only=False):
     configs = {name: resolve(name) for name in names}  # check every file before changing anything
     jenkins = Jenkins()
     for name, cfg in configs.items():
@@ -232,6 +237,9 @@ def apply(names, replace, build):
         if current and MARK not in current and not replace:
             raise Error(f"Jenkins already has a job '{name}' that this script did not create; "
                         "use --replace to take it over (its build history is kept)")
+        if changed_only and current and description(name, cfg) in current:
+            print(f"unchanged {JENKINS}{path}/")
+            continue
         xml = job_xml(name, cfg, current)
         if current:
             jenkins.call(f"{path}/config.xml", xml)
@@ -293,6 +301,8 @@ def main():
     p_apply = sub.add_parser("apply", help="send job files to Jenkins")
     p_apply.add_argument("names", nargs="*")
     p_apply.add_argument("--all", action="store_true")
+    p_apply.add_argument("--changed-only", action="store_true",
+                         help="skip jobs whose settings have not changed since the last apply")
     for p in (p_add, p_apply):
         p.add_argument("--replace", action="store_true", help="take over a job this script did not create")
         p.add_argument("--build", action=argparse.BooleanOptionalAction, default=None,
@@ -309,7 +319,8 @@ def main():
     elif args.command == "apply":
         if args.all == bool(args.names):
             raise Error("name the jobs to apply, or use --all")
-        apply(args.names or sorted(p.stem for p in (ROOT / "jobs").glob("*.toml")), args.replace, args.build)
+        apply(args.names or sorted(p.stem for p in (ROOT / "jobs").glob("*.toml")),
+              args.replace, args.build, args.changed_only)
     else:
         cfg = resolve(args.name)
         print(f"Runs {cfg['jenkinsfile']} from {cfg['repo']}" if cfg["jenkinsfile"] else pipeline(cfg))

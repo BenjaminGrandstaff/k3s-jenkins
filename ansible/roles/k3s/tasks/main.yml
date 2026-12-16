@@ -1,0 +1,83 @@
+- name: Check that this is Fedora
+  ansible.builtin.assert:
+    that: ansible_facts.distribution == 'Fedora'
+    fail_msg: This playbook is written for Fedora.
+
+- name: Find the installed k3s version
+  ansible.builtin.command: /usr/local/bin/k3s --version
+  register: k3s_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Find running services
+  ansible.builtin.service_facts:
+
+- name: Install and configure k3s
+  become: true
+  vars:
+    k3s_current: "{{ ('k3s version ' ~ k3s_version ~ ' ') in (k3s_installed.stdout | default('')) }}"
+  block:
+    - name: Create the config folder
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        mode: "0755"
+
+    - name: Write the k3s config
+      ansible.builtin.template:
+        src: config.yaml.j2
+        dest: /etc/rancher/k3s/config.yaml
+        mode: "0644"
+      notify: Restart k3s
+
+    - name: Trust the pod and service networks in firewalld
+      ansible.posix.firewalld:
+        zone: trusted
+        source: "{{ item }}"
+        state: enabled
+        permanent: true
+        immediate: true
+      loop: [10.42.0.0/16, 10.43.0.0/16]
+      when: (ansible_facts.services['firewalld.service'] | default({})).state | default('') == 'running'
+
+    - name: Download the k3s installer
+      ansible.builtin.get_url:
+        url: "{{ k3s_installer_url }}"
+        checksum: "sha256:{{ k3s_installer_sha256 }}"
+        dest: /var/cache/k3s-install.sh
+        mode: "0755"
+      when: not k3s_current
+
+    - name: Install k3s {{ k3s_version }}
+      ansible.builtin.command: sh /var/cache/k3s-install.sh
+      environment:
+        INSTALL_K3S_VERSION: "{{ k3s_version }}"
+      changed_when: true
+      when: not k3s_current
+
+    - name: Keep k3s running and started on boot
+      ansible.builtin.systemd_service:
+        name: k3s
+        state: started
+        enabled: true
+
+- name: Restart k3s now if its config changed
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for the node to register
+  become: true
+  ansible.builtin.command: /usr/local/bin/k3s kubectl get nodes -o name
+  register: k3s_nodes
+  until: k3s_nodes.rc == 0 and k3s_nodes.stdout | length > 0
+  retries: 60
+  delay: 3
+  changed_when: false
+
+- name: Wait for the node to be ready
+  become: true
+  ansible.builtin.command: /usr/local/bin/k3s kubectl wait --for=condition=Ready node --all --timeout=180s
+  changed_when: false
+
+- name: Give your account access to the cluster
+  ansible.builtin.import_tasks: kubeconfig.yml

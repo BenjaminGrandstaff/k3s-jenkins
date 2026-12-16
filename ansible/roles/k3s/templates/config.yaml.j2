@@ -1,0 +1,5 @@
+selinux: {{ (ansible_facts.selinux.status | default('disabled') == 'enabled') | lower }}
+write-kubeconfig-mode: "0600"
+{% if k3s_extra_config %}
+{{ k3s_extra_config | to_nice_yaml }}
+{%- endif %}

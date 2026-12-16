@@ -1,0 +1,15 @@
+# Settings for the whole setup. Change them here, then run ./setup.sh again.
+
+# k3s. When changing the version, also check the installer commit and checksum.
+k3s_version: v1.37.3+k3s1
+k3s_installer_url: https://raw.githubusercontent.com/k3s-io/k3s/2b723db54007ab1509fc86ee2712ecc93cc49843/install.sh
+k3s_installer_sha256: c2a2643dd7c259121a876d16538844c60928de3d38ae98f22f7b95a7ffcfab9d
+k3s_extra_config: {}              # more k3s server options, such as {disable: [traefik]}
+
+# Jenkins
+jenkins_chart_version: 5.15.11
+jenkins_hostname: jenkins.localhost
+jenkins_storage: 20Gi             # cannot be changed after the first install
+jenkins_max_build_pods: 4
+jenkins_agent_cpu: "2"            # limits for the default build pod
+jenkins_agent_memory: 2Gi

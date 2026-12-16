@@ -1,0 +1,65 @@
+- name: Install Jenkins in the cluster
+  environment:
+    KUBECONFIG: "{{ k3s_kubeconfig | default(lookup('env', 'KUBECONFIG') or ansible_facts.user_dir ~ '/.kube/config') }}"
+    PATH: "/usr/local/bin:{{ ansible_facts.env.PATH }}"
+  block:
+    - name: Wait for k3s's Helm controller
+      ansible.builtin.command: kubectl get crd helmcharts.helm.cattle.io
+      register: jenkins_crd
+      until: jenkins_crd.rc == 0
+      retries: 30
+      delay: 3
+      changed_when: false
+      check_mode: false
+
+    - name: Look for the Jenkins admin login
+      ansible.builtin.command: kubectl -n jenkins get secret jenkins-admin --ignore-not-found -o name
+      register: jenkins_login
+      changed_when: false
+      check_mode: false
+
+    # Created once, and kept only in the cluster.
+    - name: Create the Jenkins admin login
+      ansible.builtin.command:
+        cmd: kubectl apply -f -
+        stdin: "{{ jenkins_login_manifest | to_json }}"
+      vars:
+        jenkins_login_manifest:
+          apiVersion: v1
+          kind: List
+          items:
+            - {apiVersion: v1, kind: Namespace, metadata: {name: jenkins}}
+            - apiVersion: v1
+              kind: Secret
+              metadata: {name: jenkins-admin, namespace: jenkins}
+              stringData:
+                jenkins-admin-user: admin
+                jenkins-admin-password: "{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}"
+      when: not jenkins_login.stdout
+      changed_when: true
+      no_log: true
+
+    - name: Apply the Jenkins settings
+      ansible.builtin.command:
+        cmd: kubectl apply -f -
+        stdin: "{{ lookup('ansible.builtin.template', 'jenkins.yaml.j2') }}"
+      register: jenkins_apply
+      changed_when: "'created' in jenkins_apply.stdout or 'configured' in jenkins_apply.stdout"
+
+    - name: Give the Helm controller time to pick up the change
+      ansible.builtin.pause:
+        seconds: 10
+      when: jenkins_apply is changed
+
+    - name: Wait for the Helm install to finish
+      ansible.builtin.command: kubectl -n kube-system wait --for=condition=complete job/helm-install-jenkins --timeout=10s
+      register: jenkins_helm
+      until: jenkins_helm.rc == 0
+      retries: 30
+      delay: 3
+      changed_when: false
+      when: jenkins_apply is changed
+
+    - name: Wait for Jenkins to start
+      ansible.builtin.command: kubectl -n jenkins rollout status statefulset/jenkins --timeout=600s
+      changed_when: false

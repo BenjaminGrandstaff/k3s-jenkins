@@ -1,0 +1,7 @@
+# Installs k3s and Jenkins, then adds the jobs in ../jobs.
+- name: Set up k3s and Jenkins
+  hosts: all
+  roles:
+    - {role: k3s, tags: k3s}          # the only part that needs sudo
+    - {role: jenkins, tags: jenkins}
+    - {role: jobs, tags: jobs}
