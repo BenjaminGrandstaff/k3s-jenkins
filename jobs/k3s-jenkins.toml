@@ -1,0 +1,4 @@
+template = "jenkinsfile"
+repo = "git@github.com:BenjaminGrandstaff/k3s-jenkins.git"
+branch = "main"
+credentials = "k3s-jenkins-deploy-key"   # see "Private repos" in README.md

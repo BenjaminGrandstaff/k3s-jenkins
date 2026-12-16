@@ -34,6 +34,17 @@ spec:
         hostName: {{ jenkins_hostname }}
         path: /
         pathType: Prefix
+      JCasC:
+        configScripts:
+          git-host-keys: |
+            security:
+              gitHostKeyVerificationConfiguration:
+                sshHostKeyVerificationStrategy:
+                  manuallyProvidedKeyVerificationStrategy:
+                    approvedHostKeys: |-
+{% for key in jenkins_git_host_keys %}
+                      {{ key }}
+{% endfor %}
       probes:
         startupProbe:
           failureThreshold: 30

@@ -11,7 +11,8 @@ it. Every Jenkins build runs in its own temporary pod.
 | `jenkins-job` | Adds and updates Jenkins jobs from templates |
 | `templates/` | One file per kind of build |
 | `jobs/` | One file per project |
-| `tests/` | One small public project per template, used to test it |
+| `tests/` | One small public project per template, and the full install test |
+| `Jenkinsfile` | Runs the full install test in Jenkins |
 
 Versions: k3s v1.37.3+k3s1, Jenkins Helm chart 5.15.11. Written for Fedora 45 on x86_64.
 
@@ -106,6 +107,29 @@ To add a kind of build, create `templates/NAME.toml` with a `description`, an `i
 and its `[env]` and `[stages]`. After changing a template, run
 `./jenkins-job apply --all` to update the jobs that use it.
 
+### Private repos
+
+Give Jenkins a read-only deploy key, which can read one repo and nothing else:
+
+1. Create a key: `ssh-keygen -t ed25519 -N '' -f deploy-key`
+2. Add `deploy-key.pub` to the repo on GitHub, under Settings > Deploy keys, without
+   write access.
+3. In Jenkins, under Manage Jenkins > Credentials, add an "SSH Username with private key"
+   with the username `git`, the private key, and an ID such as `my-app-deploy-key`.
+4. Delete both local key files.
+
+In the job file, use the repo's SSH address and that ID:
+
+```toml
+repo = "git@github.com:me/my-app.git"
+credentials = "my-app-deploy-key"
+```
+
+Credentials are stored only in Jenkins. On a new machine, add them again; until then,
+jobs that use them fail, including this repo's own `k3s-jenkins` job. For servers other
+than GitHub, add their SSH host keys to `jenkins_git_host_keys` in
+`ansible/group_vars/all.yml`.
+
 ### Test the templates
 
 ```sh
@@ -123,6 +147,21 @@ run `./jenkins-job test NAME --keep`.
 
 The test projects are other people's public repos. If a test fails and the template has
 not changed, check whether the project did.
+
+### Test the whole install
+
+The `Jenkinsfile` in this repo tests everything from scratch. It starts an empty Fedora
+virtual machine inside a build pod and, in that machine:
+
+1. runs `./setup.sh`, with SELinux, firewalld and a sudo password;
+2. runs it again and fails if anything changes;
+3. builds a job, reboots, and checks that everything comes back;
+4. tests every build template.
+
+Your real cluster is not changed. The build reserves 8 GB of memory and needs hardware
+virtualization (`/dev/kvm`). Its pod is privileged so that it can open `/dev/kvm`, which
+turns off SELinux confinement for that pod; it still runs in a user namespace, where root
+is an unprivileged user on the host.
 
 ### Podman and container images
 
