@@ -1,0 +1,14 @@
+description = "Node.js project: npm install, build script (if any) and tests"
+image = "docker.io/library/node:22"
+
+[env]
+CI = "true"
+PROJECT_DIR = "."             # folder that holds package.json
+
+[stages]
+Install = '''
+cd "$PROJECT_DIR"
+if [ -f package-lock.json ]; then npm ci; else npm install; fi
+'''
+Build = 'cd "$PROJECT_DIR" && npm run build --if-present'
+Test = 'cd "$PROJECT_DIR" && npm test'

@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""Add Jenkins jobs from build templates.
+
+  ./jenkins-job templates                       list the templates
+  ./jenkins-job add NAME -t TEMPLATE -r URL     write jobs/NAME.toml and add it to Jenkins
+  ./jenkins-job apply NAME... | --all           send edited job files to Jenkins
+  ./jenkins-job render NAME                     print the pipeline without sending it
+
+Templates and job files share one format; a job file overrides its template.
+See "Jobs from templates" in README.md.
+"""
+import argparse
+import base64
+import http.cookiejar
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+from xml.sax.saxutils import escape
+
+ROOT = pathlib.Path(__file__).resolve().parent
+JENKINS = os.environ.get("JENKINS_URL", "http://jenkins.localhost").rstrip("/")
+MARK = "Managed by k3s-jenkins"
+
+# Every setting, with its default. Templates override these; jobs override templates.
+DEFAULTS = {
+    "description": "",
+    "image": "",           # container the stages run in
+    "cpu": "2",            # most CPUs a build may use
+    "memory": "2Gi",       # memory reserved for a build, and its limit
+    "timeout_minutes": 60,
+    "poll_minutes": 5,     # how often to check the repo for commits; 0 = never
+    "keep_builds": 20,
+    "artifacts": "",       # files to save, such as "dist/*"; empty = none
+    "jenkinsfile": "",     # run this file from the repo instead of the stages
+    "env": {},
+    "stages": {},
+}
+JOB_ONLY = {"template": "", "repo": "", "branch": "main", "credentials": ""}
+
+
+class Error(Exception):
+    pass
+
+
+def load(path):
+    try:
+        return tomllib.loads(path.read_text())
+    except FileNotFoundError:
+        raise Error(f"{path.relative_to(ROOT)} does not exist") from None
+    except tomllib.TOMLDecodeError as e:
+        raise Error(f"{path.relative_to(ROOT)}: {e}") from None
+
+
+def check(values, allowed, where):
+    for key, value in values.items():
+        if key not in allowed:
+            raise Error(f"{where}: unknown setting '{key}' (known: {', '.join(allowed)})")
+        want = type(allowed[key])
+        if type(value) is not want:
+            raise Error(f"{where}: '{key}' must be a {want.__name__}")
+        if want is dict and not all(isinstance(v, str) for v in value.values()):
+            raise Error(f"{where}: every value in [{key}] must be a string")
+
+
+def valid_name(name):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        raise Error(f"'{name}' is not a valid name; use letters, digits, '.', '_' and '-'")
+    return name
+
+
+def resolve(name):
+    """Merge the defaults, the template and the job file."""
+    job = load(ROOT / "jobs" / f"{valid_name(name)}.toml")
+    check(job, {**DEFAULTS, **JOB_ONLY}, f"jobs/{name}.toml")
+    for key in ("template", "repo"):
+        if not job.get(key):
+            raise Error(f"jobs/{name}.toml: '{key}' is required")
+    template = load(ROOT / "templates" / f"{valid_name(job['template'])}.toml")
+    check(template, DEFAULTS, f"templates/{job['template']}.toml")
+    cfg = {**DEFAULTS, **JOB_ONLY}
+    for layer in (template, job):
+        for key, value in layer.items():
+            cfg[key] = {**cfg[key], **value} if isinstance(value, dict) else value
+    cfg["stages"] = {k: v for k, v in cfg["stages"].items() if v.strip()}
+    if not cfg["jenkinsfile"]:
+        if not cfg["image"] or not cfg["stages"]:
+            raise Error(f"{name}: needs an image and at least one stage")
+        if not 0 <= cfg["poll_minutes"] <= 59:
+            raise Error(f"{name}: poll_minutes must be from 0 to 59")
+    return cfg
+
+
+def groovy(text):
+    """Quote text as a Groovy string that expands nothing."""
+    text = text.replace("\\", "\\\\").replace("'", "\\'")
+    return f"'''{text}'''" if "\n" in text else f"'{text}'"
+
+
+def pipeline(cfg):
+    env = {
+        # The checkout and the build container use different users.
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "safe.directory",
+        "GIT_CONFIG_VALUE_0": "*",
+        **cfg["env"],
+    }
+    pod = {"spec": {"containers": [{
+        "name": "build",
+        "image": cfg["image"],
+        "command": ["sleep"],
+        "args": ["infinity"],
+        # Kubernetes expands $(NAME); "$$(" keeps it literal.
+        "env": [{"name": k, "value": v.replace("$(", "$$(")} for k, v in env.items()],
+        "resources": {
+            "requests": {"cpu": "500m", "memory": cfg["memory"]},
+            "limits": {"cpu": cfg["cpu"], "memory": cfg["memory"]},
+        },
+    }]}}
+    git = f"git url: {groovy(cfg['repo'])}, branch: {groovy(cfg['branch'])}"
+    if cfg["credentials"]:
+        git += f", credentialsId: {groovy(cfg['credentials'])}"
+    stages = [("Checkout", git)]
+    stages += [(name, f"sh {groovy(run)}") for name, run in cfg["stages"].items()]
+    if cfg["artifacts"]:
+        stages.append(("Save artifacts", f"archiveArtifacts artifacts: {groovy(cfg['artifacts'])}, fingerprint: true"))
+    body = "\n".join(
+        f"    stage({groovy(name)}) {{\n      steps {{\n        {step}\n      }}\n    }}"
+        for name, step in stages)
+    return f"""pipeline {{
+  agent {{
+    kubernetes {{
+      defaultContainer 'build'
+      yaml {groovy(json.dumps(pod, indent=2))}
+    }}
+  }}
+  options {{
+    skipDefaultCheckout()
+    timeout(time: {cfg['timeout_minutes']}, unit: 'MINUTES')
+  }}
+  stages {{
+{body}
+  }}
+}}
+"""
+
+
+def description(name, cfg):
+    text = f"{MARK}: jobs/{name}.toml, template {cfg['template']}."
+    return f"<description>{escape(text)}</description>"
+
+
+def definition(cfg):
+    if not cfg["jenkinsfile"]:
+        return ('<definition class="org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition" plugin="workflow-cps">'
+                f'<script>{escape(pipeline(cfg))}</script><sandbox>true</sandbox></definition>')
+    credentials = f"<credentialsId>{escape(cfg['credentials'])}</credentialsId>" if cfg["credentials"] else ""
+    return f"""<definition class="org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition" plugin="workflow-cps">
+<scm class="hudson.plugins.git.GitSCM" plugin="git"><configVersion>2</configVersion>
+<userRemoteConfigs><hudson.plugins.git.UserRemoteConfig><url>{escape(cfg['repo'])}</url>{credentials}</hudson.plugins.git.UserRemoteConfig></userRemoteConfigs>
+<branches><hudson.plugins.git.BranchSpec><name>*/{escape(cfg['branch'])}</name></hudson.plugins.git.BranchSpec></branches>
+<doGenerateSubmoduleConfigurations>false</doGenerateSubmoduleConfigurations><submoduleCfg class="empty-list"/><extensions/></scm>
+<scriptPath>{escape(cfg['jenkinsfile'])}</scriptPath><lightweight>true</lightweight></definition>"""
+
+
+def job_xml(name, cfg, current):
+    if cfg["jenkinsfile"] and current and "CpsScmFlowDefinition" in current:
+        # The Jenkinsfile sets its own triggers and options; keep what Jenkins has.
+        xml = re.sub(r"<definition .*?</definition>", lambda _: definition(cfg), current, flags=re.S)
+        head, sep, rest = xml.partition("<properties")  # the job's own description comes before this
+        head = re.sub(r"<description>.*?</description>|<description/>", "", head, flags=re.S)
+        head = re.sub(r"<flow-definition[^>]*>", lambda m: m[0] + description(name, cfg), head, count=1)
+        return head + sep + rest
+    properties = ""
+    if not cfg["jenkinsfile"]:
+        properties = f"""<org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty/>
+<jenkins.model.BuildDiscarderProperty><strategy class="hudson.tasks.LogRotator"><daysToKeep>-1</daysToKeep><numToKeep>{cfg['keep_builds']}</numToKeep><artifactDaysToKeep>-1</artifactDaysToKeep><artifactNumToKeep>-1</artifactNumToKeep></strategy></jenkins.model.BuildDiscarderProperty>"""
+        if cfg["poll_minutes"]:
+            properties += f"""<org.jenkinsci.plugins.workflow.job.properties.PipelineTriggersJobProperty><triggers><hudson.triggers.SCMTrigger><spec>H/{cfg['poll_minutes']} * * * *</spec><ignorePostCommitHooks>false</ignorePostCommitHooks></hudson.triggers.SCMTrigger></triggers></org.jenkinsci.plugins.workflow.job.properties.PipelineTriggersJobProperty>"""
+    return (f'<flow-definition plugin="workflow-job">{description(name, cfg)}'
+            f"<properties>{properties}</properties>{definition(cfg)}</flow-definition>")
+
+
+class Jenkins:
+    def __init__(self):
+        password = self.secret("jenkins-admin-password")
+        user = self.secret("jenkins-admin-user")
+        self.auth = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+        self.opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        crumb = json.loads(self.call("/crumbIssuer/api/json"))
+        self.crumb = {crumb["crumbRequestField"]: crumb["crumb"]}
+
+    @staticmethod
+    def secret(key):
+        env = {"KUBECONFIG": str(pathlib.Path.home() / ".kube/config"), **os.environ}
+        out = subprocess.run(
+            ["kubectl", "-n", "jenkins", "get", "secret", "jenkins-admin", "-o", f"jsonpath={{.data.{key}}}"],
+            env=env, capture_output=True, text=True)
+        if out.returncode:
+            raise Error(f"cannot read the Jenkins login from the cluster: {out.stderr.strip()}")
+        return base64.b64decode(out.stdout).decode()
+
+    def call(self, path, data=None, missing_ok=False):
+        headers = {"Authorization": self.auth}
+        if data is not None:
+            headers |= {**self.crumb, "Content-Type": "application/xml; charset=utf-8"}
+            data = data.encode()
+        try:
+            with self.opener.open(urllib.request.Request(JENKINS + path, data, headers), timeout=60) as r:
+                return r.read().decode()
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and missing_ok:
+                return None
+            raise Error(f"Jenkins answered {e.code} for {path}") from None
+        except urllib.error.URLError as e:
+            raise Error(f"cannot reach Jenkins at {JENKINS}: {e.reason}") from None
+
+
+def apply(names, replace, build):
+    configs = {name: resolve(name) for name in names}  # check every file before changing anything
+    jenkins = Jenkins()
+    for name, cfg in configs.items():
+        path = f"/job/{urllib.parse.quote(name)}"
+        current = jenkins.call(f"{path}/config.xml", missing_ok=True)
+        if current and MARK not in current and not replace:
+            raise Error(f"Jenkins already has a job '{name}' that this script did not create; "
+                        "use --replace to take it over (its build history is kept)")
+        xml = job_xml(name, cfg, current)
+        if current:
+            jenkins.call(f"{path}/config.xml", xml)
+        else:
+            jenkins.call(f"/createItem?name={urllib.parse.quote(name)}", xml)
+        print(f"{'updated' if current else 'created'} {JENKINS}{path}/")
+        # A new job needs one build before Jenkins can watch its repo.
+        if build or (build is None and not current):
+            jenkins.call(f"{path}/build", "")
+            print("  build started")
+
+
+def add(args):
+    path = ROOT / "jobs" / f"{valid_name(args.name)}.toml"
+    if path.exists():
+        raise Error(f"jobs/{args.name}.toml already exists; edit it, then run: ./jenkins-job apply {args.name}")
+    job = {"template": args.template, "repo": args.repo, "branch": args.branch}
+    for item in args.set:
+        key, sep, value = item.partition("=")
+        allowed = {**DEFAULTS, **JOB_ONLY}
+        if not sep or key not in allowed or isinstance(allowed[key], dict):
+            raise Error(f"--set {item}: expected SETTING=VALUE, with one of: "
+                        + ", ".join(k for k, v in allowed.items() if not isinstance(v, dict)))
+        if isinstance(allowed[key], int):
+            if not value.isdigit():
+                raise Error(f"--set {item}: '{key}' must be a whole number")
+            value = int(value)
+        job[key] = value
+    env = {}
+    for item in args.env:
+        key, sep, value = item.partition("=")
+        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise Error(f"--env {item}: expected NAME=VALUE")
+        env[key] = value
+    lines = [f"{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in job.items()]
+    if env:
+        lines += ["", "[env]"] + [f"{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in env.items()]
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("\n".join(lines) + "\n")
+    try:
+        apply([args.name], args.replace, args.build)
+    except Error:
+        path.unlink()  # leave nothing behind, so the same command can be retried
+        raise
+    print(f"settings saved in jobs/{args.name}.toml")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("templates", help="list the templates")
+    p_add = sub.add_parser("add", help="create a job from a template")
+    p_add.add_argument("name")
+    p_add.add_argument("-t", "--template", required=True)
+    p_add.add_argument("-r", "--repo", required=True, help="Git URL to build")
+    p_add.add_argument("-b", "--branch", default="main")
+    p_add.add_argument("--set", action="append", default=[], metavar="SETTING=VALUE")
+    p_add.add_argument("--env", action="append", default=[], metavar="NAME=VALUE")
+    p_apply = sub.add_parser("apply", help="send job files to Jenkins")
+    p_apply.add_argument("names", nargs="*")
+    p_apply.add_argument("--all", action="store_true")
+    for p in (p_add, p_apply):
+        p.add_argument("--replace", action="store_true", help="take over a job this script did not create")
+        p.add_argument("--build", action=argparse.BooleanOptionalAction, default=None,
+                       help="start a build (default: only for new jobs)")
+    p_render = sub.add_parser("render", help="print a job's pipeline")
+    p_render.add_argument("name")
+    args = parser.parse_args()
+
+    if args.command == "templates":
+        for path in sorted((ROOT / "templates").glob("*.toml")):
+            print(f"{path.stem:14} {load(path).get('description', '')}")
+    elif args.command == "add":
+        add(args)
+    elif args.command == "apply":
+        if args.all == bool(args.names):
+            raise Error("name the jobs to apply, or use --all")
+        apply(args.names or sorted(p.stem for p in (ROOT / "jobs").glob("*.toml")), args.replace, args.build)
+    else:
+        cfg = resolve(args.name)
+        print(f"Runs {cfg['jenkinsfile']} from {cfg['repo']}" if cfg["jenkinsfile"] else pipeline(cfg))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Error as e:
+        sys.exit(f"error: {e}")

@@ -8,6 +8,9 @@ it. Every Jenkins build runs in its own temporary pod.
 | `install-k3s.sh` | Installs k3s, the SELinux policy, firewalld rules and your kubeconfig |
 | `install-jenkins.sh` | Creates the admin login and installs or updates Jenkins |
 | `jenkins.yaml` | Jenkins settings, applied through k3s's built-in Helm controller |
+| `jenkins-job` | Adds and updates Jenkins jobs from templates |
+| `templates/` | One file per kind of build |
+| `jobs/` | One file per project |
 
 Versions: k3s v1.37.3+k3s1, Jenkins Helm chart 5.15.11. Written for Fedora 45 on x86_64.
 
@@ -25,7 +28,75 @@ Then open http://jenkins.localhost on the same machine and sign in as `admin`:
 kubectl -n jenkins get secret jenkins-admin -o jsonpath='{.data.jenkins-admin-password}' | base64 -d; echo
 ```
 
-## Build in a pod
+## Jobs from templates
+
+A template describes a kind of build. A job file names a template and a repo, and
+overrides only what that project needs.
+
+```sh
+./jenkins-job templates
+./jenkins-job add my-app -t rust -r https://github.com/me/my-app.git
+```
+
+`add` saves the settings in `jobs/my-app.toml`, creates the job and starts its first
+build. After that, Jenkins checks the branch for new commits every 5 minutes.
+To change a job, edit its file and apply it:
+
+```sh
+./jenkins-job render my-app          # preview the pipeline
+./jenkins-job apply my-app --build   # update Jenkins and start a build
+./jenkins-job apply --all            # recreate every job, such as on a new machine
+```
+
+Options can also be set when adding a job:
+
+```sh
+./jenkins-job add my-lib -t cpp-cmake -r https://github.com/me/my-lib.git -b develop \
+  --set memory=8Gi --set 'artifacts=build/*.so' \
+  --env 'PACKAGES=zlib-devel boost-devel' --env 'CMAKE_ARGS=-DBUILD_TESTING=ON'
+```
+
+### Job and template files
+
+Both use the same format:
+
+```toml
+template = "rust"             # job files only
+repo = "https://github.com/me/my-app.git"
+branch = "main"
+memory = "8Gi"
+artifacts = "target/release/my-app"
+
+[env]                         # the template's options; add your own too
+CARGO_ARGS = "--workspace"
+
+[stages]
+Lint = ""                     # empty removes a template stage
+Docs = "cargo doc --no-deps"  # new names run after the template's stages
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `image` | from the template | Container the stages run in |
+| `cpu`, `memory` | `"2"`, `"2Gi"` | Most CPUs, and memory reserved, per build |
+| `artifacts` | none | Files to save from a passing build |
+| `timeout_minutes` | `60` | Stop a build that runs longer |
+| `poll_minutes` | `5` | How often to check for commits (up to 59); `0` turns it off |
+| `keep_builds` | `20` | Builds kept in the history |
+| `jenkinsfile` | none | Run this file from the repo instead of the stages |
+| `credentials` | none | Job files only: ID of a Jenkins credential, for private repos |
+
+To add a kind of build, create `templates/NAME.toml` with a `description`, an `image`,
+and its `[env]` and `[stages]`. After changing a template, run
+`./jenkins-job apply --all` to update the jobs that use it.
+
+With the `jenkinsfile` template the repo's own Jenkinsfile decides the image, stages,
+limits and polling, so those settings have no effect here.
+
+Deleting a job file does not delete the job; do that in Jenkins. Do not put passwords
+in these files: store them as Jenkins credentials.
+
+## Write your own Jenkinsfile
 
 `agent any` gives a basic pod with Java and git. For other tools, name an image:
 
@@ -66,7 +137,8 @@ spec:
   Jenkins uses plain HTTP, so add a real hostname and HTTPS before using it from
   other machines.
 - **Backups:** there are none. Jenkins data is stored on this machine under
-  `/var/lib/rancher/k3s/storage`, and Jenkins jobs are not part of this repo.
+  `/var/lib/rancher/k3s/storage`. Job settings in `jobs/` can be reapplied; build
+  history cannot.
 - **Container images:** build pods have no Docker daemon, so `docker build` does not work.
 
 ## Remove

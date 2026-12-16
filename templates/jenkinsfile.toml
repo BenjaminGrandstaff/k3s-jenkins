@@ -1,0 +1,2 @@
+description = "Project that has its own Jenkinsfile, which controls everything"
+jenkinsfile = "Jenkinsfile"   # path inside the repo

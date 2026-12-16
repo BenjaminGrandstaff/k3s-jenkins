@@ -1,0 +1,15 @@
+description = "Python project: pip install and pytest"
+image = "docker.io/library/python:3.14"
+
+[env]
+PROJECT_DIR = "."
+INSTALL = "."                 # what to install, such as ".[test]" or "-r requirements.txt"
+PYTEST_ARGS = ""
+
+[stages]
+Install = '''
+cd "$PROJECT_DIR"
+python -m venv /tmp/venv
+/tmp/venv/bin/pip install -q --disable-pip-version-check pytest $INSTALL
+'''
+Test = 'cd "$PROJECT_DIR" && /tmp/venv/bin/python -m pytest $PYTEST_ARGS'

@@ -1,0 +1,18 @@
+description = "C or C++ project built with CMake and tested with CTest, on Fedora"
+image = "registry.fedoraproject.org/fedora:44"
+cpu = "4"
+memory = "4Gi"
+
+[env]
+PACKAGES = ""                 # extra Fedora packages, separated by spaces
+BUILD_TYPE = "RelWithDebInfo"
+CMAKE_ARGS = ""               # extra configure options, such as "-DFOO=ON"
+JOBS = "4"
+
+[stages]
+"Install tools" = "dnf -y -q install --setopt=install_weak_deps=False gcc-c++ cmake make git-core $PACKAGES"
+Build = '''
+cmake -S . -B build -DCMAKE_BUILD_TYPE="$BUILD_TYPE" $CMAKE_ARGS
+cmake --build build -j "$JOBS"
+'''
+Test = 'ctest --test-dir build --output-on-failure -j "$JOBS"'

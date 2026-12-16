@@ -1,0 +1,19 @@
+description = "Rust project: formatting, Clippy, tests and a release build with Cargo"
+image = "docker.io/library/rust:1"
+cpu = "4"
+memory = "4Gi"
+
+[env]
+MANIFEST = "Cargo.toml"       # path to the crate or workspace
+CARGO_ARGS = ""               # extra options, such as "--workspace --all-features"
+CARGO_BUILD_JOBS = "4"
+CARGO_TERM_COLOR = "never"
+
+[stages]
+Lint = '''
+rustup component add rustfmt clippy
+cargo fmt --check --manifest-path "$MANIFEST"
+cargo clippy --all-targets --manifest-path "$MANIFEST" $CARGO_ARGS -- -D warnings
+'''
+Test = 'cargo test --manifest-path "$MANIFEST" $CARGO_ARGS'
+Build = 'cargo build --release --manifest-path "$MANIFEST" $CARGO_ARGS'

@@ -1,0 +1,3 @@
+template = "jenkinsfile"
+repo = "https://github.com/BenjaminGrandstaff/opencascade-c-bridge.git"
+branch = "main"
