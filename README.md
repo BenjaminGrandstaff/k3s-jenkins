@@ -158,6 +158,17 @@ virtual machine inside a build pod and, in that machine:
 3. builds a job, reboots, and checks that everything comes back;
 4. tests every build template.
 
+This takes about 10 minutes. Each push is compared with the last commit that passed, and
+only what it affects is tested:
+
+| Changed | Tested |
+|---|---|
+| Only `.md` files | Nothing |
+| `templates/`, `tests/`, `jenkins-job` or `ansible/` | Everything |
+| Anything else, such as `jobs/` or `setup.sh` | The install, without the build templates |
+
+A build started by hand in Jenkins tests everything.
+
 Your real cluster is not changed. The build reserves 8 GB of memory and needs hardware
 virtualization (`/dev/kvm`). Its pod is privileged so that it can open `/dev/kvm`, which
 turns off SELinux confinement for that pod; it still runs in a user namespace, where root
