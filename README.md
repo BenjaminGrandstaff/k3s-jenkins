@@ -249,6 +249,32 @@ To manage the server, sign in on its page as `admin` with this password:
 kubectl -n maven get secret reposilite-admin -o jsonpath='{.data.password}' | base64 -d; echo
 ```
 
+### C and C++ libraries
+
+The Maven repository stores any file, so it can also hold compiled libraries. Make one
+archive per version and platform, because a `.so` or `.dll` only works on the system it was
+built for:
+
+```
+releases/com/acme/mylib/1.0.0/mylib-1.0.0-fc44-x86_64.tar.gz
+```
+
+Put the library, its headers and its CMake config files in the archive. On Windows, include
+the `.lib` as well as the `.dll`. CMake downloads it with `FetchContent`, then finds it with
+`find_package`.
+
+[opencascade-c-bridge](https://github.com/BenjaminGrandstaff/opencascade-c-bridge) does all
+of this: see its `CMakeLists.txt`, the `Package` and `Publish` stages of its `Jenkinsfile`,
+and "Use the packaged library" in its README.
+
+The repository has a different address inside Jenkins builds. If the project reads it from a
+CMake setting called `BINARIES`, set that in the job file:
+
+```toml
+[env]
+CMAKE_ARGS = "-DBINARIES=http://reposilite.maven.svc.cluster.local:8080"
+```
+
 ### Podman and container images
 
 The `container` template builds an image from a Containerfile, optionally runs a
