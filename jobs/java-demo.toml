@@ -1,0 +1,7 @@
+template = "java-gradle"
+repo = "git@github.com:BenjaminGrandstaff/java-demo.git"
+branch = "main"
+credentials = "java-demo-deploy-key"   # see "Private repos" in README.md
+
+[env]
+PROJECT_DIR = "app"

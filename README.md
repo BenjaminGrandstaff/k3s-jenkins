@@ -10,6 +10,7 @@ builds.
 | `ansible/group_vars/all.yml` | Settings: versions, hostname, limits, storage |
 | `ansible/roles/` | The steps: `k3s`, `jenkins`, `maven` and `jobs` |
 | `jenkins-job` | Adds and updates Jenkins jobs from templates |
+| `add-jars` | Stores a folder of jars in the Maven repository |
 | `templates/` | One file per kind of build |
 | `jobs/` | One file per project |
 | `tests/` | One small public project per template, and the full install test |
@@ -179,8 +180,8 @@ is an unprivileged user on the host.
 ### Java and the Maven repository
 
 [Reposilite](https://reposilite.com) runs at http://maven.localhost, where you can browse
-the jars. The `java-maven` template builds and tests a project, then publishes it. Maven
-picks the place from the version in `pom.xml`:
+the jars. The `java-maven` and `java-gradle` templates build and test a project, then
+publish it. The version in `pom.xml` or `build.gradle` decides where it goes:
 
 | Version | Goes to | Publishing again |
 |---|---|---|
@@ -198,7 +199,30 @@ Set `PUBLISH = "false"` under `[env]` to only build and test. For another Java v
 change `image`. Builds can use published jars as dependencies without extra settings, and
 `maven-central` keeps a copy of what they download from Maven Central.
 
-To use the jars on this machine, put this in `~/.m2/settings.xml`. The mirrors are needed
+**Gradle:** the project's own `./gradlew` is used when it has one. Its build files need no
+changes, except that `group` and `version` must be set to publish.
+
+**Jars from a folder:** commit them to the project, for example in `libs/`, and add this to
+`build.gradle`:
+
+```groovy
+dependencies {
+    implementation fileTree(dir: 'libs', include: '*.jar')
+}
+```
+
+These jars are not listed in what you publish, so projects that use your jar must add them
+too. To avoid that, or to share a folder of jars between projects, store them in the Maven
+repository once:
+
+```sh
+./add-jars com.acme path/to/folder     # files named NAME-VERSION.jar
+```
+
+`tool-1.2.jar` can then be used anywhere as `com.acme:tool:1.2`. If such a jar needs other
+jars, list those in your project too.
+
+To use the jars on this machine with Maven, put this in `~/.m2/settings.xml`. The mirrors are needed
 because Maven blocks plain HTTP by default:
 
 ```xml

@@ -1,0 +1,102 @@
+description = "Java project built and tested with Gradle, with jars published to the local Maven repository"
+image = "docker.io/library/gradle:9-jdk21"   # its Gradle is used only if the project has no ./gradlew
+memory = "3Gi"
+
+[env]
+PROJECT_DIR = "."             # folder that holds build.gradle
+GRADLE_OPTIONS = ""           # extra options, such as "-Pproduction"
+PUBLISH = "true"              # "false" only builds and tests
+SNAPSHOTS = "snapshots"       # where versions ending in -SNAPSHOT go
+RELEASES = "releases"         # where all other versions go; each is published once
+REPOSITORY = "http://reposilite.maven.svc.cluster.local:8080"
+GRADLE_OPTS = "-Dorg.gradle.daemon=false"
+
+# Only this stage is given the login, as SECRET_USERNAME and SECRET_PASSWORD.
+[secrets]
+Publish = "maven-publisher"
+
+[stages]
+"Set up Gradle" = '''
+cat > /tmp/local.init.gradle <<'INIT'
+// Connects any project to the local Maven repository, without changing its build files.
+def server = System.getenv('REPOSITORY')
+def addLocal = { repos ->
+    ['releases', 'snapshots'].each { section ->
+        repos.maven {
+            name = "local-$section"
+            url = "$server/$section"
+            allowInsecureProtocol = true
+            mavenContent { section == 'releases' ? releasesOnly() : snapshotsOnly() }
+        }
+    }
+}
+// Fetch Maven Central through the local copy.
+def useCache = { repos ->
+    repos.withType(MavenArtifactRepository).configureEach { repo ->
+        if (repo.url.toString().startsWith('https://repo.maven.apache.org/maven2')) {
+            repo.url = "$server/maven-central"
+            repo.allowInsecureProtocol = true
+        }
+    }
+}
+settingsEvaluated { settings ->
+    useCache(settings.dependencyResolutionManagement.repositories)
+    addLocal(settings.dependencyResolutionManagement.repositories)
+}
+allprojects { project ->
+    useCache(project.repositories)
+    project.afterEvaluate {
+        // Gradle ignores the shared list above when a project has its own.
+        if (!project.repositories.empty) addLocal(project.repositories)
+    }
+    project.plugins.withId('java') { project.pluginManager.apply('maven-publish') }
+    project.plugins.withId('maven-publish') {
+        project.afterEvaluate {
+            def publishing = project.extensions.getByName('publishing')
+            if (publishing.publications.empty && project.components.findByName('java')) {
+                publishing.publications.create('java', MavenPublication) { from project.components.java }
+            }
+            def snapshot = project.version.toString().endsWith('-SNAPSHOT')
+            publishing.repositories.maven {
+                name = 'local'
+                url = "$server/" + System.getenv(snapshot ? 'SNAPSHOTS' : 'RELEASES')
+                allowInsecureProtocol = true
+                credentials {
+                    username = System.getenv('SECRET_USERNAME')
+                    password = System.getenv('SECRET_PASSWORD')
+                }
+            }
+            // A release never changes, so one that exists is left alone.
+            project.tasks.withType(PublishToMavenRepository).configureEach { task ->
+                def pub = task.publication
+                task.doFirst {
+                    if (!pub.groupId || pub.version == 'unspecified') {
+                        throw new GradleException("Set 'group' and 'version' in build.gradle, or PUBLISH = \"false\", to fix publishing of ${pub.artifactId}")
+                    }
+                }
+                task.onlyIf {
+                    if (task.repository.name != 'local' || pub.version.endsWith('-SNAPSHOT')) return true
+                    def pom = "${task.repository.url}/${pub.groupId.replace('.', '/')}/${pub.artifactId}/${pub.version}/${pub.artifactId}-${pub.version}.pom"
+                    def exists = new URI(pom).toURL().openConnection().responseCode == 200
+                    if (exists) println "Release ${pub.groupId}:${pub.artifactId}:${pub.version} is already published; raise the version to publish again."
+                    return !exists
+                }
+                task.doLast { println "Published ${pub.groupId}:${pub.artifactId}:${pub.version}" }
+            }
+        }
+    }
+}
+INIT
+cat > /tmp/gradle <<'RUN'
+#!/bin/sh
+# Uses the project's own Gradle version when it has one.
+if [ -f gradlew ]; then set -- sh gradlew "$@"; else set -- gradle "$@"; fi
+exec "$@" --init-script /tmp/local.init.gradle --console=plain $GRADLE_OPTIONS
+RUN
+chmod +x /tmp/gradle
+'''
+"Build and test" = 'cd "$PROJECT_DIR" && /tmp/gradle build'
+Publish = '''
+if [ "$PUBLISH" != true ]; then echo "PUBLISH is not true; skipping"; exit 0; fi
+cd "$PROJECT_DIR" && /tmp/gradle publishAllPublicationsToLocalRepository
+'''

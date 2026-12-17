@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Stores jars in the local Maven repository, so Gradle and Maven can use them by name.
+#
+#   ./add-jars GROUP FILE_OR_FOLDER...
+#
+# Files must be named NAME-VERSION.jar; tool-1.2.jar in group com.acme becomes
+# com.acme:tool:1.2. Versions that are already stored are skipped, as they never change.
+set -euo pipefail
+
+if [ $# -lt 2 ]; then sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2; fi
+group=$1; shift
+[[ $group =~ ^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$ ]] || { echo "'$group' is not a valid group" >&2; exit 2; }
+export KUBECONFIG=${KUBECONFIG:-$HOME/.kube/config}
+server=${MAVEN_URL:-http://maven.localhost}
+
+shopt -s nullglob
+jars=()
+for source in "$@"; do
+  if [ -d "$source" ]; then jars+=("$source"/*.jar); elif [ -f "$source" ]; then jars+=("$source"); else
+    echo "$source does not exist" >&2; exit 1
+  fi
+done
+[ ${#jars[@]} -gt 0 ] || { echo "No jars found" >&2; exit 1; }
+
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+for key in username password; do
+  kubectl -n maven get secret maven-publisher -o "jsonpath={.data.$key}" | base64 -d > "$work/$key"
+done
+(umask 077; printf 'user = "%s:%s"\n' "$(< "$work/username")" "$(< "$work/password")" > "$work/login")
+
+put() { curl -fsS -o /dev/null -K "$work/login" -H 'X-Generate-Checksums: true' -T "$1" "$2"; }
+failed=0
+for jar in "${jars[@]}"; do
+  file=$(basename "$jar" .jar)
+  if ! [[ $file =~ ^([A-Za-z0-9_.-]*[A-Za-z0-9_])-([0-9][A-Za-z0-9_.+-]*)$ ]] || [[ $file == *-SNAPSHOT ]]; then
+    echo "skipped  $jar: the name must be NAME-VERSION.jar, and not a SNAPSHOT" >&2; failed=1; continue
+  fi
+  name=${BASH_REMATCH[1]} version=${BASH_REMATCH[2]}
+  url="$server/releases/${group//.//}/$name/$version/$name-$version"
+  status=$(curl -s -o /dev/null -w '%{http_code}' "$url.pom")
+  case $status in
+    200) echo "exists   $group:$name:$version"; continue ;;
+    404) ;;
+    *) echo "The Maven repository at $server answered $status" >&2; exit 1 ;;
+  esac
+  cat > "$work/pom" <<POM
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>$group</groupId>
+  <artifactId>$name</artifactId>
+  <version>$version</version>
+</project>
+POM
+  put "$jar" "$url.jar"
+  put "$work/pom" "$url.pom" # last, so an interrupted upload is tried again
+  echo "stored   $group:$name:$version"
+done
+exit $failed

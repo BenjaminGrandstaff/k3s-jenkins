@@ -1,0 +1,23 @@
+template = "java-gradle"
+repo = "https://github.com/junit-team/junit-examples.git"
+branch = "main"
+memory = "2Gi"
+
+[env]
+PROJECT_DIR = "junit-jupiter-starter-gradle"
+GRADLE_OPTIONS = "-Pgroup=com.example -Pversion=1.0-SNAPSHOT"   # the project sets neither
+SNAPSHOTS = "template-tests"  # keep test jars away from the real ones
+RELEASES = "template-tests"
+
+[stages]
+# Also proves that jars in a folder work.
+"Set up a jar folder" = '''
+cd "$PROJECT_DIR"
+mkdir -p libs /tmp/lib/vendor
+echo 'package vendor; public class Tool { public static int two() { return 2; } }' > /tmp/lib/vendor/Tool.java
+javac -d /tmp/lib/out /tmp/lib/vendor/Tool.java
+jar cf libs/tool.jar -C /tmp/lib/out .
+echo "dependencies { implementation fileTree(dir: 'libs', include: '*.jar') }" >> build.gradle
+echo 'package com.example.project; public class UsesTool { int x = vendor.Tool.two(); }' > src/main/java/com/example/project/UsesTool.java
+'''
+"Build with the folder" = 'cd "$PROJECT_DIR" && /tmp/gradle build'
