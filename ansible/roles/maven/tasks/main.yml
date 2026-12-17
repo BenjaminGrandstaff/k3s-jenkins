@@ -1,0 +1,87 @@
+- name: Install the Maven repository in the cluster
+  environment:
+    KUBECONFIG: "{{ k3s_kubeconfig | default(lookup('env', 'KUBECONFIG') or ansible_facts.user_dir ~ '/.kube/config') }}"
+    PATH: "/usr/local/bin:{{ ansible_facts.env.PATH }}"
+  block:
+    - name: Look for the logins
+      ansible.builtin.command: kubectl -n maven get secret {{ item }} --ignore-not-found -o name
+      loop: [reposilite-admin, maven-publisher]
+      register: maven_logins
+      changed_when: false
+      check_mode: false
+
+    # Created once, and kept only in the cluster.
+    - name: Create the logins
+      ansible.builtin.command:
+        cmd: kubectl apply -f -
+        stdin: "{{ maven_login_manifest | to_json }}"
+      vars:
+        maven_login_manifest:
+          apiVersion: v1
+          kind: List
+          items:
+            - {apiVersion: v1, kind: Namespace, metadata: {name: maven}}
+            - apiVersion: v1
+              kind: Secret
+              metadata: {name: "{{ item.item }}", namespace: maven}
+              stringData:
+                username: "{{ {'reposilite-admin': 'admin', 'maven-publisher': 'jenkins'}[item.item] }}"
+                password: "{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}"
+      loop: "{{ maven_logins.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: not item.stdout
+      changed_when: true
+      no_log: true
+
+    - name: Apply the Maven repository settings
+      ansible.builtin.command:
+        cmd: kubectl apply -f -
+        stdin: "{{ lookup('ansible.builtin.template', 'maven.yaml.j2') }}"
+      register: maven_apply
+      changed_when: "'created' in maven_apply.stdout or 'configured' in maven_apply.stdout"
+
+    - name: Wait for the Maven repository to start
+      ansible.builtin.command: kubectl -n maven rollout status deployment/reposilite --timeout=600s
+      changed_when: false
+
+    - name: Read the logins
+      ansible.builtin.command: kubectl -n maven get secret {{ item }} -o jsonpath={.data.password}
+      loop: [reposilite-admin, maven-publisher]
+      register: maven_passwords
+      changed_when: false
+      no_log: true
+
+- name: Check whether the publishing login works
+  ansible.builtin.uri:
+    url: "http://{{ maven_hostname }}/api/auth/me"
+    url_username: jenkins
+    url_password: "{{ maven_passwords.results[1].stdout | b64decode }}"
+    force_basic_auth: true
+    status_code: [200, 401]
+  register: maven_publisher
+  until: maven_publisher.status in [200, 401]
+  retries: 20
+  delay: 3
+  no_log: true
+
+# It may publish jars, but not change settings, other logins or the Maven Central copy.
+- name: Add the publishing login to the Maven repository
+  ansible.builtin.uri:
+    url: "http://{{ maven_hostname }}/api/tokens/jenkins"
+    method: PUT
+    url_username: admin
+    url_password: "{{ maven_passwords.results[0].stdout | b64decode }}"
+    force_basic_auth: true
+    body_format: json
+    body:
+      type: PERSISTENT
+      secret: "{{ maven_passwords.results[1].stdout | b64decode }}"
+      permissions: []
+      routes:
+        - {path: /releases, permissions: [r, w]}
+        - {path: /snapshots, permissions: [r, w]}
+        - {path: /template-tests, permissions: [r, w]}
+  when: maven_publisher.status == 401
+  changed_when: true
+  no_log: true

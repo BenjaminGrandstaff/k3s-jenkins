@@ -1,0 +1,120 @@
+# Reposilite, a small Maven repository. Settings come from group_vars/all.yml.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: maven
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: reposilite
+  namespace: maven
+data:
+  shared.json: |
+    {{ maven_config | to_json }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: reposilite
+  namespace: maven
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: {{ maven_storage }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reposilite
+  namespace: maven
+spec:
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: reposilite}
+  template:
+    metadata:
+      labels: {app: reposilite}
+      annotations:
+        config-hash: "{{ maven_config | to_json | hash('sha256') }}"   # restart when it changes
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 977
+        runAsGroup: 977
+        fsGroup: 977
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: reposilite
+        image: docker.io/dzikoysk/reposilite:{{ maven_reposilite_version }}
+        env:
+        - name: JAVA_OPTS
+          value: -Xmx256m
+        - name: ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: reposilite-admin, key: password}
+        - name: REPOSILITE_OPTS
+          value: --token admin:$(ADMIN_PASSWORD) --shared-configuration=/etc/reposilite/shared.json
+        ports:
+        - containerPort: 8080
+        startupProbe:
+          httpGet: {path: /, port: 8080}
+          periodSeconds: 3
+          failureThreshold: 60
+        readinessProbe:
+          httpGet: {path: /, port: 8080}
+        livenessProbe:
+          httpGet: {path: /, port: 8080}
+          failureThreshold: 6
+        resources:
+          requests: {cpu: 50m, memory: 384Mi}
+          limits: {memory: 640Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: data, mountPath: /app/data}
+        - {name: config, mountPath: /etc/reposilite, readOnly: true}
+        - {name: scratch, mountPath: /tmp, subPath: tmp}
+        - {name: scratch, mountPath: /var/log/reposilite, subPath: log}
+      volumes:
+      - name: data
+        persistentVolumeClaim: {claimName: reposilite}
+      - name: config
+        configMap: {name: reposilite}
+      - name: scratch
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: reposilite
+  namespace: maven
+spec:
+  selector: {app: reposilite}
+  ports:
+  - port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: reposilite
+  namespace: maven
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: {{ maven_hostname }}
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: reposilite
+            port: {number: 8080}

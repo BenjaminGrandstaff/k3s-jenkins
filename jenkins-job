@@ -5,6 +5,8 @@
   ./jenkins-job add NAME -t TEMPLATE -r URL     write jobs/NAME.toml and add it to Jenkins
   ./jenkins-job apply NAME... | --all           send edited job files to Jenkins
   ./jenkins-job render NAME                     print the pipeline without sending it
+  ./jenkins-job login ID --secret NS/NAME       copy a username and password from a
+                                                Kubernetes secret into Jenkins
   ./jenkins-job test TEMPLATE... | --all        build each tests/TEMPLATE.toml in a temporary job
 
 Templates and job files share one format; a job file overrides its template.
@@ -46,6 +48,7 @@ DEFAULTS = {
     "jenkinsfile": "",     # run this file from the repo instead of the stages
     "env": {},
     "stages": {},
+    "secrets": {},         # stage name = ID of the Jenkins login only that stage gets
 }
 JOB_ONLY = {"template": "", "repo": "", "branch": "main", "credentials": ""}
 
@@ -94,6 +97,9 @@ def resolve(name, folder="jobs"):
         for key, value in layer.items():
             cfg[key] = {**cfg[key], **value} if isinstance(value, dict) else value
     cfg["stages"] = {k: v for k, v in cfg["stages"].items() if v.strip()}
+    unknown = set(cfg["secrets"]) - set(cfg["stages"]) - set(template.get("stages", {}))
+    if unknown:
+        raise Error(f"{name}: [secrets] names stages that do not exist: {', '.join(sorted(unknown))}")
     if not cfg["jenkinsfile"]:
         if not cfg["image"] or not cfg["stages"]:
             raise Error(f"{name}: needs an image and at least one stage")
@@ -158,7 +164,12 @@ def pipeline(cfg):
     if cfg["credentials"]:
         git += f", credentialsId: {groovy(cfg['credentials'])}"
     stages = [("Checkout", git)]
-    stages += [(name, f"sh {groovy(run)}") for name, run in cfg["stages"].items()]
+    for name, run in cfg["stages"].items():
+        step = f"sh {groovy(run)}"
+        if cfg["secrets"].get(name):
+            step = (f"withCredentials([usernamePassword(credentialsId: {groovy(cfg['secrets'][name])}, "
+                    f"usernameVariable: 'SECRET_USERNAME', passwordVariable: 'SECRET_PASSWORD')]) {{ {step} }}")
+        stages.append((name, step))
     if cfg["artifacts"]:
         stages.append(("Save artifacts", f"archiveArtifacts artifacts: {groovy(cfg['artifacts'])}, fingerprint: true"))
     body = "\n".join(
@@ -224,8 +235,8 @@ def job_xml(name, cfg, current):
 
 class Jenkins:
     def __init__(self):
-        password = self.secret("jenkins-admin-password")
-        user = self.secret("jenkins-admin-user")
+        password = self.secret("jenkins/jenkins-admin", "jenkins-admin-password")
+        user = self.secret("jenkins/jenkins-admin", "jenkins-admin-user")
         self.auth = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
         self.opener = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -233,13 +244,14 @@ class Jenkins:
         self.crumb = {crumb["crumbRequestField"]: crumb["crumb"]}
 
     @staticmethod
-    def secret(key):
+    def secret(source, key):
+        namespace, _, name = source.partition("/")
         env = {"KUBECONFIG": str(pathlib.Path.home() / ".kube/config"), **os.environ}
         out = subprocess.run(
-            ["kubectl", "-n", "jenkins", "get", "secret", "jenkins-admin", "-o", f"jsonpath={{.data.{key}}}"],
+            ["kubectl", "-n", namespace, "get", "secret", name, "-o", f"jsonpath={{.data.{key}}}"],
             env=env, capture_output=True, text=True)
-        if out.returncode:
-            raise Error(f"cannot read the Jenkins login from the cluster: {out.stderr.strip()}")
+        if out.returncode or not out.stdout:
+            raise Error(f"cannot read '{key}' from the secret {source}: {out.stderr.strip() or 'it is empty'}")
         return base64.b64decode(out.stdout).decode()
 
     def call(self, path, data=None, missing_ok=False):
@@ -280,6 +292,33 @@ def apply(names, replace, build, changed_only=False):
         if build or (build is None and not current):
             jenkins.call(f"{path}/build", "")
             print("  build started")
+
+
+def login(name, source):
+    """Copy a username and password from a Kubernetes secret into Jenkins.
+
+    Other credentials are left alone, including those added in the Jenkins web page.
+    """
+    valid_name(name)
+    jenkins = Jenkins()
+    user, password = jenkins.secret(source, "username"), jenkins.secret(source, "password")
+    mark = hashlib.sha256(f"{name}:{source}:{user}:{password}".encode()).hexdigest()[:12]
+    text = f"{MARK}: from the Kubernetes secret {source}, settings {mark}"
+    store = "/credentials/store/system/domain/_"
+    current = jenkins.call(f"{store}/credential/{name}/api/json?tree=description", missing_ok=True)
+    if current:
+        old = json.loads(current)["description"] or ""
+        if MARK not in old:
+            raise Error(f"Jenkins already has a credential '{name}' that this script did not create")
+        if old == text:
+            print(f"unchanged login {name}")
+            return
+    xml = ('<com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl plugin="credentials">'
+           f"<scope>GLOBAL</scope><id>{name}</id><description>{escape(text)}</description>"
+           f"<username>{escape(user)}</username><password>{escape(password)}</password>"
+           "</com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl>")
+    jenkins.call(f"{store}/credential/{name}/config.xml" if current else f"{store}/createCredentials", xml)
+    print(f"{'updated' if current else 'created'} login {name}")
 
 
 def test_all(templates, keep):
@@ -395,6 +434,9 @@ def main():
                        help="start a build (default: only for new jobs)")
     p_render = sub.add_parser("render", help="print a job's pipeline")
     p_render.add_argument("name")
+    p_login = sub.add_parser("login", help="copy a login from a Kubernetes secret into Jenkins")
+    p_login.add_argument("name", metavar="ID")
+    p_login.add_argument("--secret", required=True, metavar="NAMESPACE/NAME")
     p_test = sub.add_parser("test", help="build templates' test projects in temporary jobs")
     p_test.add_argument("templates", nargs="*")
     p_test.add_argument("--all", action="store_true")
@@ -406,6 +448,8 @@ def main():
             print(f"{path.stem:14} {load(path).get('description', '')}")
     elif args.command == "add":
         add(args)
+    elif args.command == "login":
+        login(args.name, args.secret)
     elif args.command == "test":
         if args.all == bool(args.templates):
             raise Error("name the templates to test, or use --all")

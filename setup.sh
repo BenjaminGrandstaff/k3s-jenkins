@@ -33,6 +33,7 @@ fi
 # Only the k3s part needs sudo, so skip the password prompt when it is left out.
 ask=(--ask-become-pass)
 case " $* " in
-  *" --tags jenkins "* | *" --tags jobs "* | *" --tags jenkins,jobs "* | *" --skip-tags k3s "* | *" --syntax-check "*) ask=() ;;
+  *" --tags "*k3s* | *" --tags "*all*) ;;
+  *" --tags "* | *" --skip-tags k3s "* | *" --syntax-check "*) ask=() ;;
 esac
 exec "$venv/bin/ansible-playbook" site.yml "${ask[@]}" "$@"

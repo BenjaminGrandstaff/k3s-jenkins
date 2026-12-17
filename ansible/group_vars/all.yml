@@ -14,6 +14,11 @@ jenkins_max_build_pods: 4
 jenkins_agent_cpu: "2"            # limits for the default build pod
 jenkins_agent_memory: 2Gi
 
+# Maven repository (Reposilite)
+maven_reposilite_version: 3.6.9
+maven_hostname: maven.localhost
+maven_storage: 20Gi               # cannot be changed after the first install
+
 # SSH servers that Jenkins may clone from. These are GitHub's keys, as published at
 # https://api.github.com/meta
 jenkins_git_host_keys:

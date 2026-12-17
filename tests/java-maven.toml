@@ -1,0 +1,8 @@
+template = "java-maven"
+repo = "https://github.com/jenkins-docs/simple-java-maven-app.git"
+branch = "master"
+memory = "2Gi"
+
+[env]
+SNAPSHOTS = "template-tests"  # keep test jars away from the real ones
+RELEASES = "template-tests"

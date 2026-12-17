@@ -1,20 +1,21 @@
 # k3s-jenkins
 
 Sets up a single-node [k3s](https://k3s.io) cluster on Fedora and runs Jenkins on
-it. Every Jenkins build runs in its own temporary pod.
+it. Every Jenkins build runs in its own temporary pod. A small Maven repository stores Java
+builds.
 
 | File | Purpose |
 |---|---|
 | `setup.sh` | Installs or updates everything, using Ansible |
 | `ansible/group_vars/all.yml` | Settings: versions, hostname, limits, storage |
-| `ansible/roles/` | The steps: `k3s`, `jenkins` and `jobs` |
+| `ansible/roles/` | The steps: `k3s`, `jenkins`, `maven` and `jobs` |
 | `jenkins-job` | Adds and updates Jenkins jobs from templates |
 | `templates/` | One file per kind of build |
 | `jobs/` | One file per project |
 | `tests/` | One small public project per template, and the full install test |
 | `Jenkinsfile` | Runs the full install test in Jenkins |
 
-Versions: k3s v1.37.3+k3s1, Jenkins Helm chart 5.15.11. Written for Fedora 45 on x86_64.
+Versions: k3s v1.37.3+k3s1, Jenkins Helm chart 5.15.11, Reposilite 3.6.9. Written for Fedora 45 on x86_64.
 
 ## Install
 
@@ -27,12 +28,12 @@ k3s part uses:
 
 The first run installs Ansible into `.venv` in this folder, not system-wide. The
 playbook then installs k3s, the SELinux policy and firewalld rules, sets up `kubectl`
-for your account, installs Jenkins, and adds every job in `jobs/`.
+for your account, installs Jenkins and the Maven repository, and adds every job in `jobs/`.
 
 It is safe to run again: it changes only what differs from the settings.
 
 ```sh
-./setup.sh --tags jenkins,jobs   # skip k3s; no password needed
+./setup.sh --tags jenkins,maven,jobs   # skip k3s; no password needed
 ./setup.sh --tags k3s
 ```
 
@@ -100,6 +101,7 @@ Docs = "cargo doc --no-deps"  # new names run after the template's stages
 | `poll_minutes` | `5` | How often to check for commits (up to 59); `0` turns it off |
 | `keep_builds` | `20` | Builds kept in the history |
 | `podman` | `false` | Let the build run Podman; the `image` must contain it |
+| `secrets` | none | Table of stage name = ID of a username/password login in Jenkins |
 | `jenkinsfile` | none | Run this file from the repo instead of the stages |
 | `credentials` | none | Job files only: ID of a Jenkins credential, for private repos |
 
@@ -174,6 +176,55 @@ virtualization (`/dev/kvm`). Its pod is privileged so that it can open `/dev/kvm
 turns off SELinux confinement for that pod; it still runs in a user namespace, where root
 is an unprivileged user on the host.
 
+### Java and the Maven repository
+
+[Reposilite](https://reposilite.com) runs at http://maven.localhost, where you can browse
+the jars. The `java-maven` template builds and tests a project, then publishes it. Maven
+picks the place from the version in `pom.xml`:
+
+| Version | Goes to | Publishing again |
+|---|---|---|
+| `1.2.0-SNAPSHOT` | `snapshots` | Replaces the previous build |
+| `1.2.0` | `releases` | Skipped; a release never changes |
+
+To make a release, push a version without `-SNAPSHOT`, then push the next `-SNAPSHOT`
+version.
+
+```sh
+./jenkins-job add my-lib -t java-maven -r https://github.com/me/my-lib.git
+```
+
+Set `PUBLISH = "false"` under `[env]` to only build and test. For another Java version,
+change `image`. Builds can use published jars as dependencies without extra settings, and
+`maven-central` keeps a copy of what they download from Maven Central.
+
+To use the jars on this machine, put this in `~/.m2/settings.xml`. The mirrors are needed
+because Maven blocks plain HTTP by default:
+
+```xml
+<settings>
+  <mirrors>
+    <mirror><id>local-releases</id><mirrorOf>local-releases</mirrorOf><url>http://maven.localhost/releases</url></mirror>
+    <mirror><id>local-snapshots</id><mirrorOf>local-snapshots</mirrorOf><url>http://maven.localhost/snapshots</url></mirror>
+  </mirrors>
+  <profiles><profile><id>local</id><repositories>
+    <repository><id>local-releases</id><url>http://maven.localhost/releases</url></repository>
+    <repository><id>local-snapshots</id><url>http://maven.localhost/snapshots</url><snapshots><enabled>true</enabled></snapshots></repository>
+  </repositories></profile></profiles>
+  <activeProfiles><activeProfile>local</activeProfile></activeProfiles>
+</settings>
+```
+
+Only the template's `Publish` stage is given the publishing login. Any job can ask for it by
+naming `maven-publisher` under `[secrets]`, so only add repos you trust. Reading needs no
+login: anyone who can reach this machine on the network can download the jars.
+
+To manage the server, sign in on its page as `admin` with this password:
+
+```sh
+kubectl -n maven get secret reposilite-admin -o jsonpath='{.data.password}' | base64 -d; echo
+```
+
 ### Podman and container images
 
 The `container` template builds an image from a Containerfile, optionally runs a
@@ -242,7 +293,7 @@ spec:
 - **Network:** k3s's Traefik proxy listens on ports 80 and 443 on every interface.
   Jenkins uses plain HTTP, so add a real hostname and HTTPS before using it from
   other machines.
-- **Backups:** there are none. Jenkins data is stored on this machine under
+- **Backups:** there are none. Jenkins data and published jars are stored on this machine under
   `/var/lib/rancher/k3s/storage`. Job settings in `jobs/` can be reapplied; build
   history cannot.
 - **Container images:** use Podman; there is no Docker daemon in build pods.
@@ -256,6 +307,12 @@ Removing Jenkins deletes its jobs, build history and any running builds:
 ```sh
 kubectl -n kube-system delete helmchart jenkins
 kubectl delete namespace jenkins jenkins-agents
+```
+
+Removing the Maven repository deletes every published jar:
+
+```sh
+kubectl delete namespace maven
 ```
 
 Removing k3s deletes the whole cluster and its data:

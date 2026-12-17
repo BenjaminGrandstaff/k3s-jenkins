@@ -1,0 +1,14 @@
+# Anyone who can reach the server may read; publishing needs a login.
+maven_config:
+  maven:
+    repositories:
+      - {id: releases, visibility: PUBLIC, redeployment: false}
+      # Publishing a snapshot again removes its older builds.
+      - {id: snapshots, visibility: PUBLIC, redeployment: true, preserveSnapshots: false}
+      # Used only by tests/java-maven.toml.
+      - {id: template-tests, visibility: HIDDEN, redeployment: true, preserveSnapshots: false}
+      # Keeps a copy of everything downloaded from Maven Central.
+      - id: maven-central
+        visibility: PUBLIC
+        redeployment: false
+        proxied: [{reference: "https://repo.maven.apache.org/maven2/", store: true}]

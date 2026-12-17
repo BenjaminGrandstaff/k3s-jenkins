@@ -1,0 +1,61 @@
+description = "Java project built and tested with Maven, with jars published to the local Maven repository"
+image = "docker.io/library/maven:3-eclipse-temurin-21"
+memory = "3Gi"
+
+[env]
+PROJECT_DIR = "."             # folder that holds pom.xml
+MAVEN_OPTIONS = ""            # extra options, such as "-Pproduction"
+PUBLISH = "true"              # "false" only builds and tests
+SNAPSHOTS = "snapshots"       # where versions ending in -SNAPSHOT go
+RELEASES = "releases"         # where all other versions go; each is published once
+REPOSITORY = "http://reposilite.maven.svc.cluster.local:8080"
+MAVEN_ARGS = "--batch-mode --no-transfer-progress --settings /tmp/settings.xml -Dmaven.repository.credentialScope=strict"   # read by mvn itself
+
+# Only this stage is given the login, as SECRET_USERNAME and SECRET_PASSWORD.
+[secrets]
+Publish = "maven-publisher"
+
+[stages]
+"Set up Maven" = '''
+cat > /tmp/settings.xml <<SETTINGS
+<settings>
+  <servers>
+    <server><id>publish</id><username>\${env.SECRET_USERNAME}</username><password>\${env.SECRET_PASSWORD}</password>
+      <repositoryOrigins><repositoryOrigin>$REPOSITORY</repositoryOrigin></repositoryOrigins></server>
+  </servers>
+  <mirrors>
+    <mirror><id>central</id><mirrorOf>central</mirrorOf><url>$REPOSITORY/maven-central</url></mirror>
+    <mirror><id>local-releases</id><mirrorOf>local-releases</mirrorOf><url>$REPOSITORY/releases</url></mirror>
+    <mirror><id>local-snapshots</id><mirrorOf>local-snapshots</mirrorOf><url>$REPOSITORY/snapshots</url></mirror>
+  </mirrors>
+  <profiles><profile><id>local</id><repositories>
+    <repository><id>local-releases</id><url>$REPOSITORY/releases</url><snapshots><enabled>false</enabled></snapshots></repository>
+    <repository><id>local-snapshots</id><url>$REPOSITORY/snapshots</url><releases><enabled>false</enabled></releases>
+      <snapshots><enabled>true</enabled><updatePolicy>always</updatePolicy></snapshots></repository>
+  </repositories></profile></profiles>
+  <activeProfiles><activeProfile>local</activeProfile></activeProfiles>
+</settings>
+SETTINGS
+mvn --version
+'''
+"Build and test" = 'cd "$PROJECT_DIR" && mvn $MAVEN_OPTIONS verify'
+Publish = '''
+if [ "$PUBLISH" != true ]; then echo "PUBLISH is not true; skipping"; exit 0; fi
+cd "$PROJECT_DIR"
+value() { mvn $MAVEN_OPTIONS --quiet --non-recursive help:evaluate -DforceStdout -Dexpression="$1"; }
+group=$(value project.groupId); name=$(value project.artifactId); version=$(value project.version)
+case "$version" in
+  *-SNAPSHOT) ;;
+  *)
+    pom="$REPOSITORY/$RELEASES/$(echo "$group" | tr . /)/$name/$version/$name-$version.pom"
+    status=$(curl --silent --output /dev/null --write-out '%{http_code}' "$pom")
+    if [ "$status" = 200 ]; then
+      echo "Release $version is already published and never changes; raise the version to publish again."
+      exit 0
+    fi ;;
+esac
+mvn $MAVEN_OPTIONS deploy -DskipTests \
+  -DaltSnapshotDeploymentRepository="publish::$REPOSITORY/$SNAPSHOTS" \
+  -DaltReleaseDeploymentRepository="publish::$REPOSITORY/$RELEASES"
+echo "Published $group:$name:$version"
+'''

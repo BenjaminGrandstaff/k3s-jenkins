@@ -1,10 +1,19 @@
-# Jobs are defined in jobs/ and templates/ at the top of this repo.
-- name: Add or update the Jenkins jobs
-  ansible.builtin.command: "{{ playbook_dir }}/../jenkins-job apply --all --changed-only"
-  environment:
+- name: Give Jenkins the login for publishing to the Maven repository
+  ansible.builtin.command: "{{ playbook_dir }}/../jenkins-job login maven-publisher --secret maven/maven-publisher"
+  environment: &jenkins
     KUBECONFIG: "{{ k3s_kubeconfig | default(lookup('env', 'KUBECONFIG') or ansible_facts.user_dir ~ '/.kube/config') }}"
     JENKINS_URL: "http://{{ jenkins_hostname }}"
     PATH: "/usr/local/bin:{{ ansible_facts.env.PATH }}"
+  register: jobs_login
+  until: jobs_login.rc == 0
+  retries: 5
+  delay: 6
+  changed_when: "'unchanged' not in jobs_login.stdout"
+
+# Jobs are defined in jobs/ and templates/ at the top of this repo.
+- name: Add or update the Jenkins jobs
+  ansible.builtin.command: "{{ playbook_dir }}/../jenkins-job apply --all --changed-only"
+  environment: *jenkins
   register: jobs_apply
   until: jobs_apply.rc == 0
   retries: 5

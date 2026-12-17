@@ -1,7 +1,8 @@
-# Installs k3s and Jenkins, then adds the jobs in ../jobs.
-- name: Set up k3s and Jenkins
+# Installs k3s, Jenkins and a Maven repository, then adds the jobs in ../jobs.
+- name: Set up k3s, Jenkins and the Maven repository
   hosts: all
   roles:
     - {role: k3s, tags: k3s}          # the only part that needs sudo
     - {role: jenkins, tags: jenkins}
+    - {role: maven, tags: maven}
     - {role: jobs, tags: jobs}
