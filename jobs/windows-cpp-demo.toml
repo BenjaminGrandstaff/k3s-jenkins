@@ -1,0 +1,6 @@
+# The C++ example from jenkins-windows-agent, built with MSVC on Windows VMs that
+# win-agent-scaler starts for each build. Needs that repo's base image and scaler.
+template = "jenkinsfile"
+repo = "https://github.com/BenjaminGrandstaff/jenkins-windows-agent.git"
+branch = "main"
+jenkinsfile = "example/Jenkinsfile"
