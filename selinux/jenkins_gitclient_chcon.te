@@ -1,0 +1,12 @@
+module jenkins_gitclient_chcon 1.0;
+
+require {
+	type container_t;
+	type ssh_home_t;
+	class file relabelto;
+}
+
+# Jenkins' git-client plugin runs `chcon --type=ssh_home_t` on its temporary SSH key
+# inside the pod. The relabel is not needed (SSH works without it), so keep it denied
+# but stop logging it, which stops the setroubleshoot desktop alerts.
+dontaudit container_t ssh_home_t:file relabelto;
