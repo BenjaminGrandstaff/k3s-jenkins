@@ -1,0 +1,7 @@
+# The TDD agent pipeline's evaluation: builds its C++, Python and Rust images with Podman
+# and runs the code-only tests for every level. The repo's Jenkinsfile sets the Podman
+# pod; agent runs are opt-in (RUN_AGENTS) and need an anthropic-api-key credential.
+template = "jenkinsfile"
+repo = "https://github.com/BenjaminGrandstaff/tdd-agent-architecture.git"
+branch = "main"
+jenkinsfile = "Jenkinsfile"
